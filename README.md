@@ -189,6 +189,8 @@ strict=True 保持现有默认行为。真实服务拒绝参数时，测试仅�
 
 工作流运行记录可在 [GitHub Actions](https://github.com/Jiuaimy/ai-customer-service-agent/actions/workflows/quality.yml) 查看。
 
+工程加固提交 f20e370 的 [Push CI](https://github.com/Jiuaimy/ai-customer-service-agent/actions/runs/46809757183) 和 [Pull Request CI](https://github.com/Jiuaimy/ai-customer-service-agent/actions/runs/46809800784) 均已成功。backend、frontend、compose 三个 Job 全部通过，PR 后端日志为 40 passed、6 skipped，耗时 6.35 秒。真实模型六项测试单独在本机执行，结果见下表。
+
 ### 工程加固实测结果（2026-12-02）
 
 | 检查 | 实测结果 |
