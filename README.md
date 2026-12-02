@@ -177,7 +177,7 @@ strict=True 保持现有默认行为。真实服务拒绝参数时，测试仅�
 
 ### 本地模型配置
 
-本机探测到 Ollama 0.40.19 和 qwen3.5:2b，模型地址为 http://127.0.0.1:11434/v1。Qwen/Qwen3.8-Flash-Next 未安装。根目录 .env 已配置本地模型，并被 Git 忽略。LLM_API_KEY 使用 Ollama 接受的占位值，JWT 和本地数据库密码独立随机生成。数据库初始化仍按前面的启动步骤执行。
+本机探测到 Ollama 0.40.19 和 qwen3.5:2b，模型地址为 http://127.0.0.1:11434/v1。Qwen/Qwen3.8-Flash-Next 未安装。本地 Ollama 联调使用被 Git 忽略的 .env，LLM_API_KEY 填 Ollama 接受的占位值，JWT 和本地数据库密码独立随机生成。数据库初始化仍按前面的启动步骤执行。
 
 本地联调使用 LLM_REASONING_EFFORT=none 和 LLM_TEMPERATURE=0。两项均可选，留空时请求不发送对应参数，保留其他模型原有调用行为。本地模型的默认 temperature 为 1，测试曾出现订单意图被误判为问候，已加强路由提示词并记录最终完整用例结果。容器连接宿主 Ollama 时，服务地址需使用 http://host.docker.internal:11434/v1。
 
@@ -197,6 +197,7 @@ strict=True 保持现有默认行为。真实服务拒绝参数时，测试仅�
 | --- | --- |
 | 本地基础 pytest | 40 项通过，六项需显式开启的真实模型测试默认跳过 |
 | 真实 Ollama 模型测试 | 六项通过，102.30 秒，使用 qwen3.5:2b |
+| 真实 ModelScope 模型测试 | 六项通过，25.99 秒，使用 Qwen/Qwen3.8-27B |
 | 真实测试场景 | 问候、本人订单、缺少编号、跨用户订单、恶意工具参数、客户端超时 |
 | strict=True | 已验证请求级兼容及正常 Tool Calling，后端继续强制 Schema 与归属校验 |
 | 前端 | npm ci、lint、TypeScript 检查、生产构建通过 |
@@ -205,5 +206,13 @@ strict=True 保持现有默认行为。真实服务拒绝参数时，测试仅�
 真实模型测试没有使用 Mock HTTP。订单数据库仍为隔离的临时 SQLite 测试库。联调初期发现订单意图误判，最终通过明确路由优先级的提示词及本地模型配置完成完整六项验证，原有权限和错误断言保留。
 
 已知限制包括 Qwen/Qwen3.8-Flash-Next 尚未实测、PostgreSQL 集成与容器实际启动待验收、本地 CPU 推理有较大延迟，以及六个有限用例无法证明生产正确率和正常率达到 99%。客户端超时测试验证 1 毫秒期限下的错误路径，服务端持续无响应需单独验证。
+
+### ModelScope 联调记录
+
+2026-12-02 使用 https://api-inference.modelscope.cn/v1 和 Qwen/Qwen3.8-27B 完成六项真实模型测试，全部通过，耗时 25.99 秒。测试包含问候、本人订单、缺少编号、跨用户订单、恶意工具参数和客户端超时。订单来自隔离测试库，模型 HTTP 请求真实发往 ModelScope。
+
+现有 ChatOpenAI.bind_tools(strict=True, parallel_tool_calls=False) 请求通过联调，无需参数降级。远程测试使用服务默认采样与思考设置，本地 Ollama 的 LLM_REASONING_EFFORT 和 LLM_TEMPERATURE 配置留空。后端 Schema 校验、会话隔离及订单归属检查继续强制执行。
+
+当前本机 .env 已切换至上述 ModelScope 服务。Token 仅保存于被 Git 忽略的本地文件，仓库中的 .env.example 保持无凭据模板。
 
 Session 的线程归属与短事务边界参考 [SQLAlchemy Session 文档](https://docs.sqlalchemy.org/en/20/orm/session_basics.html#is-the-session-thread-safe-is-asyncsession-safe-to-share-in-concurrent-tasks)。
