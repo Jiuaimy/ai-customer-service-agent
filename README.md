@@ -13,18 +13,20 @@ flowchart TD
     UI[React 登录与聊天] --> API[FastAPI]
     API --> Auth[签名验证与用户存在校验]
     Auth --> History[会话归属校验]
-    History --> Intent[LangGraph intent LLM]
+    History --> Release[关闭历史查询 Session]
+    Release --> Intent[LangGraph intent LLM]
     Intent --> Tool[ToolNode get_order]
     Tool --> Service[OrderService 归属校验]
     Service --> Repo[OrderRepository]
     Repo --> DB[(PostgreSQL)]
-    Tool --> Answer[LangGraph answer LLM]
+    Tool --> Close[关闭 Tool 独立 Session]
+    Close --> Answer[LangGraph answer LLM]
     Answer --> Render[真实 Tool 字段生成回复]
-    Render --> Save[事务保存会话与版本]
+    Render --> Save[新事务按 owner_id 和版本保存]
     Save --> UI
 ~~~
 
-非订单意图从 intent 结束。缺少编号会询问，后续请求加载历史重建 Graph 上下文。仅成功轮次原子提交，异常回滚。并发写入用版本比较拒绝，返回 409。会话保存 LangChain 消息，使用数据库事务持久化，不启用内存 Checkpointer。
+非订单意图从 intent 结束。缺少编号会询问，后续请求用短 Session 加载历史并关闭，然后执行 Graph。OrderService 仅持有 Session 工厂和可信身份，每次 Tool 调用在线程内部创建、使用并关闭独立 Session。模型网络调用期间释放数据库连接。Agent 成功后新开事务，使用会话 owner_id、version 条件原子保存，冲突返回 409。新会话仅在成功后插入，失败请求保持历史和版本原值。会话保存 LangChain 消息，使用数据库事务持久化，不启用内存 Checkpointer。
 
 ### State
 
@@ -145,7 +147,7 @@ npm.cmd --prefix frontend run build
 订单正确率和 Tool 正常率 ≥99%、越权为零是业务目标，有限测试用例不能证明生产流量指标。重复工单指标待工单阶段验证。
 
 
-## 本轮实测结果（2026-12-02）
+## 订单查询初始阶段实测记录（2026-12-02）
 
 - pytest 共 26 项通过，运行耗时 12.28 秒。
 - 前端 Oxlint、TypeScript 检查和 Vite 生产构建通过。
@@ -153,6 +155,64 @@ npm.cmd --prefix frontend run build
 - Chrome 浏览器使用 MockLLM 和临时 SQLite 库验证登录 Cookie、本人订单卡片、跨用户拒绝、失败草稿保留、刷新后的会话恢复。
 - 真实 OpenAI 兼容适配器通过 Mock HTTP Transport 验证两次模型请求及 Tool Calling 往返。
 - 当前环境 Docker CLI 无法连接 Linux Engine，PostgreSQL 容器启动及完整 Compose 启动尚未验收。
-- 当前尚未配置真实 LLM_API_KEY，未调用真实模型服务，未测量生产正确率。
+- 初始阶段使用 Mock 验证，后续本地模型实测结果见工程加固章节。生产正确率尚未测量。
 
 工具运行时上下文的实现依据 [LangChain ToolRuntime 文档](https://docs.langchain.com/oss/python/langchain/tools)。
+
+## 工程加固验证
+
+Session 回归测试覆盖模型等待期间连接已归还、Tool Session 的线程归属、意图和回答节点异常、Tool 异常、越权、超时，以及并发请求的成功和 409 冲突。失败请求同时检查已有会话的消息、版本及新会话数量。
+
+真实模型测试位于 backend/tests/test_live_model.py，默认跳过。开启后通过真实 ChatOpenAI 适配器访问配置的服务，订单来自隔离的临时 SQLite 库。测试会向服务发送演示消息并产生模型费用。先按上面的 PowerShell 命令加载本机 .env，再执行：
+
+~~~powershell
+$env:RUN_LIVE_MODEL_TESTS = '1'
+.\.venv\Scripts\python.exe -m pytest backend/tests/test_live_model.py -q --tb=short
+Remove-Item Env:RUN_LIVE_MODEL_TESTS
+~~~
+
+测试包含问候、本人订单、缺少编号、跨用户订单、恶意工具参数和真实 HTTP 客户端超时。最后一项将请求超时设为 1 毫秒以验证超时处理，未测量服务端长期无响应。恶意参数测试允许模型拒绝指令、服务端拒绝额外参数或订单服务拒绝越权，实际输出由服务决定。
+
+strict=True 保持现有默认行为。真实服务拒绝参数时，测试仅保留 HTTP 状态及白名单参数名作为诊断。Mock HTTP 适配器测试单独保留为基础回归。
+
+### 本地模型配置
+
+本机探测到 Ollama 0.40.19 和 qwen3.5:2b，模型地址为 http://127.0.0.1:11434/v1。Qwen/Qwen3.8-Flash-Next 未安装。本地 Ollama 联调使用被 Git 忽略的 .env，LLM_API_KEY 填 Ollama 接受的占位值，JWT 和本地数据库密码独立随机生成。数据库初始化仍按前面的启动步骤执行。
+
+本地联调使用 LLM_REASONING_EFFORT=none 和 LLM_TEMPERATURE=0。两项均可选，留空时请求不发送对应参数，保留其他模型原有调用行为。本地模型的默认 temperature 为 1，测试曾出现订单意图被误判为问候，已加强路由提示词并记录最终完整用例结果。容器连接宿主 Ollama 时，服务地址需使用 http://host.docker.internal:11434/v1。
+
+本地接口配置依据 [Ollama OpenAI 兼容文档](https://docs.ollama.com/api/openai-compatibility)。
+
+### GitHub Actions
+
+.github/workflows/quality.yml 在 Push 和 Pull Request 时并行运行 Python 3.11 依赖安装及 pytest、Node.js 24 的 npm ci/lint/TypeScript 检查和生产构建、Docker Compose 配置校验。仅使用只读仓库权限及非敏感测试配置，无需真实模型密钥。基础测试包含 Mock LLM 和 Mock HTTP；六项真实模型测试在 CI 默认跳过，需本机显式启用。测试失败会使相应 Job 失败。
+
+工作流运行记录可在 [GitHub Actions](https://github.com/Jiuaimy/ai-customer-service-agent/actions/workflows/quality.yml) 查看。
+
+工程加固提交 f20e370 的 [Push CI](https://github.com/Jiuaimy/ai-customer-service-agent/actions/runs/46809757183) 和 [Pull Request CI](https://github.com/Jiuaimy/ai-customer-service-agent/actions/runs/46809800784) 均已成功。backend、frontend、compose 三个 Job 全部通过，PR 后端日志为 40 passed、6 skipped，耗时 6.35 秒。真实模型六项测试单独在本机执行，结果见下表。
+
+### 工程加固实测结果（2026-12-02）
+
+| 检查 | 实测结果 |
+| --- | --- |
+| 本地基础 pytest | 40 项通过，六项需显式开启的真实模型测试默认跳过 |
+| 真实 Ollama 模型测试 | 六项通过，102.30 秒，使用 qwen3.5:2b |
+| 真实 ModelScope 模型测试 | 六项通过，25.99 秒，使用 Qwen/Qwen3.8-27B |
+| 真实测试场景 | 问候、本人订单、缺少编号、跨用户订单、恶意工具参数、客户端超时 |
+| strict=True | 已验证请求级兼容及正常 Tool Calling，后端继续强制 Schema 与归属校验 |
+| 前端 | npm ci、lint、TypeScript 检查、生产构建通过 |
+| Compose | 使用非敏感参数完成配置校验 |
+
+真实模型测试没有使用 Mock HTTP。订单数据库仍为隔离的临时 SQLite 测试库。联调初期发现订单意图误判，最终通过明确路由优先级的提示词及本地模型配置完成完整六项验证，原有权限和错误断言保留。
+
+已知限制包括 Qwen/Qwen3.8-Flash-Next 尚未实测、PostgreSQL 集成与容器实际启动待验收、本地 CPU 推理有较大延迟，以及六个有限用例无法证明生产正确率和正常率达到 99%。客户端超时测试验证 1 毫秒期限下的错误路径，服务端持续无响应需单独验证。
+
+### ModelScope 联调记录
+
+2026-12-02 使用 https://api-inference.modelscope.cn/v1 和 Qwen/Qwen3.8-27B 完成六项真实模型测试，全部通过，耗时 25.99 秒。测试包含问候、本人订单、缺少编号、跨用户订单、恶意工具参数和客户端超时。订单来自隔离测试库，模型 HTTP 请求真实发往 ModelScope。
+
+现有 ChatOpenAI.bind_tools(strict=True, parallel_tool_calls=False) 请求通过联调，无需参数降级。远程测试使用服务默认采样与思考设置，本地 Ollama 的 LLM_REASONING_EFFORT 和 LLM_TEMPERATURE 配置留空。后端 Schema 校验、会话隔离及订单归属检查继续强制执行。
+
+当前本机 .env 已切换至上述 ModelScope 服务。Token 仅保存于被 Git 忽略的本地文件，仓库中的 .env.example 保持无凭据模板。
+
+Session 的线程归属与短事务边界参考 [SQLAlchemy Session 文档](https://docs.sqlalchemy.org/en/20/orm/session_basics.html#is-the-session-thread-safe-is-asyncsession-safe-to-share-in-concurrent-tasks)。

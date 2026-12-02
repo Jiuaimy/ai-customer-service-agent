@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from uuid import UUID
+from uuid import UUID, uuid4
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, HTTPException, Request, Response
@@ -17,7 +17,7 @@ from .auth import Principal, authenticate, issue_token, passwords, DUMMY_HASH
 from .core import Settings, fail
 from .database import Conversation, User, database, now
 from .llm import create_model
-from .orders import OrderRepository, OrderService
+from .orders import OrderService
 
 logger = logging.getLogger(__name__)
 Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
@@ -102,35 +102,43 @@ def create_app(settings=None, model=None):
 
     @app.post("/api/v1/chat")
     async def chat(body: ChatRequest, principal: Principal = Depends(authenticate)):
-        with app.state.sessions() as db:
-            row = db.get(Conversation, str(body.conversation_id)) if body.conversation_id else None
-            if body.conversation_id and (not row or row.owner_id != principal.user_id):
-                fail(403, "CONVERSATION_NOT_ACCESSIBLE")
-            if row is None:
-                row = Conversation(owner_id=principal.user_id, messages=[], version=0)
-                db.add(row)
-                db.flush()
-            conversation_id, version = row.id, row.version
-            service = OrderService(OrderRepository(db), principal)
-            try:
-                result = await asyncio.wait_for(app.state.graph.ainvoke(
-                    {"messages": [*messages_from_dict(row.messages), HumanMessage(content=body.message)]},
-                    context=AgentContext(orders=service)), timeout=app.state.settings.agent_timeout)
-            except (TimeoutError, APITimeoutError):
-                fail(504, "AGENT_TIMEOUT")
-            except (SQLAlchemyError, HTTPException):
-                raise
-            except Exception as exc:
-                logger.error("agent_failure type=%s", type(exc).__name__)
-                fail(502, "AGENT_UNAVAILABLE")
-            updated = db.execute(update(Conversation).where(
-                Conversation.id == conversation_id, Conversation.version == version,
-                Conversation.owner_id == principal.user_id,
-            ).values(messages=messages_to_dict(result["messages"]), version=version + 1, updated_at=now()))
-            if updated.rowcount != 1:
-                fail(409, "CONVERSATION_CONFLICT")
-            db.commit()
-            logger.info("chat_completed conversation=%s intent=%s", conversation_id, result["intent"])
-            return {"conversation_id": conversation_id, "reply": result["messages"][-1].content,
-                    "order": result.get("tool_result"), "workflow_status": result["workflow_status"]}
+        conversation_id = str(body.conversation_id or uuid4())
+        version, messages = 0, []
+        if body.conversation_id:
+            with app.state.sessions() as db:
+                row = db.get(Conversation, conversation_id)
+                if not row or row.owner_id != principal.user_id:
+                    fail(403, "CONVERSATION_NOT_ACCESSIBLE")
+                version = row.version
+                messages = messages_from_dict(row.messages)
+
+        # Only the thread-safe factory and trusted principal cross into the graph.
+        service = OrderService(app.state.sessions, principal)
+        try:
+            result = await asyncio.wait_for(app.state.graph.ainvoke(
+                {"messages": [*messages, HumanMessage(content=body.message)]},
+                context=AgentContext(orders=service)), timeout=app.state.settings.agent_timeout)
+        except (TimeoutError, APITimeoutError):
+            fail(504, "AGENT_TIMEOUT")
+        except (SQLAlchemyError, HTTPException):
+            raise
+        except Exception as exc:
+            logger.error("agent_failure type=%s", type(exc).__name__)
+            fail(502, "AGENT_UNAVAILABLE")
+
+        saved_messages = messages_to_dict(result["messages"])
+        with app.state.sessions.begin() as db:
+            if body.conversation_id:
+                updated = db.execute(update(Conversation).where(
+                    Conversation.id == conversation_id, Conversation.version == version,
+                    Conversation.owner_id == principal.user_id,
+                ).values(messages=saved_messages, version=version + 1, updated_at=now()))
+                if updated.rowcount != 1:
+                    fail(409, "CONVERSATION_CONFLICT")
+            else:
+                db.add(Conversation(id=conversation_id, owner_id=principal.user_id,
+                                    messages=saved_messages, version=1))
+        logger.info("chat_completed conversation=%s intent=%s", conversation_id, result["intent"])
+        return {"conversation_id": conversation_id, "reply": result["messages"][-1].content,
+                "order": result.get("tool_result"), "workflow_status": result["workflow_status"]}
     return app

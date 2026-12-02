@@ -1,5 +1,5 @@
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from fastapi import HTTPException
 
@@ -11,10 +11,12 @@ def fail(status: int, code: str) -> None:
 @dataclass(frozen=True)
 class Settings:
     database_url: str
-    jwt_secret: str
+    jwt_secret: str = field(repr=False)
     llm_model: str = "gpt-4.1-mini"
     llm_base_url: str = "https://api.openai.com/v1"
-    llm_api_key: str = ""
+    llm_api_key: str = field(default="", repr=False)
+    llm_reasoning_effort: str | None = None
+    llm_temperature: float | None = None
     llm_timeout: float = 15
     agent_timeout: float = 40
     secure_cookie: bool = True
@@ -30,6 +32,8 @@ class Settings:
             llm_model=os.environ.get("LLM_MODEL", "gpt-4.1-mini"),
             llm_base_url=os.environ.get("LLM_BASE_URL", "https://api.openai.com/v1"),
             llm_api_key=os.environ.get("LLM_API_KEY", ""),
+            llm_reasoning_effort=os.environ.get("LLM_REASONING_EFFORT") or None,
+            llm_temperature=float(os.environ["LLM_TEMPERATURE"]) if os.environ.get("LLM_TEMPERATURE") else None,
             llm_timeout=float(os.environ.get("LLM_TIMEOUT_SECONDS", "15")),
             agent_timeout=float(os.environ.get("AGENT_TIMEOUT_SECONDS", "40")),
             secure_cookie=os.environ.get("COOKIE_SECURE", "true").lower() == "true",
