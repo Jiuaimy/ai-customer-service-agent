@@ -211,7 +211,8 @@ def test_adapter_tool_schema(setup):
     assert set(schema["properties"]) == {"order_id"}
 
 
-def test_openai_adapter_http_tool_roundtrip(setup):
+@pytest.mark.parametrize("reasoning_effort", [None, "none"])
+def test_openai_adapter_http_tool_roundtrip(setup, reasoning_effort):
     import httpx
     import json
     from dataclasses import replace
@@ -230,12 +231,20 @@ def test_openai_adapter_http_tool_roundtrip(setup):
         return httpx.Response(200, json={"id":"mock-completion", "object":"chat.completion",
             "created":1, "model":"mock", "choices":[{"index":0,"message":message,"finish_reason":"stop"}]})
     transport = httpx.MockTransport(handler)
-    model = create_model(replace(setup[3], llm_api_key="test-not-a-real-key"),
+    model = create_model(replace(setup[3], llm_api_key="test-not-a-real-key",
+                                 llm_reasoning_effort=reasoning_effort,
+                                 llm_temperature=0 if reasoning_effort else None),
                          [get_order], http_async_client=httpx.AsyncClient(transport=transport))
     setup[1].state.graph = build_graph(model)
     response = send(setup, "ORD001")
     assert response.status_code == 200
     assert response.json()["order"]["order_id"] == "ORD001"
     assert len(requests) == 2
+    if reasoning_effort is None:
+        assert "reasoning_effort" not in requests[0]
+        assert "temperature" not in requests[0]
+    else:
+        assert requests[0]["reasoning_effort"] == reasoning_effort
+        assert requests[0]["temperature"] == 0
     assert requests[0]["tools"][0]["function"]["parameters"]["additionalProperties"] is False
     assert "299.00" in response.json()["reply"]
